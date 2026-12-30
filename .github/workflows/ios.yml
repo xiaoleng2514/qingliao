@@ -1,0 +1,57 @@
+name: ios-ipa
+
+# 手动触发（Actions 页面 Run workflow）或推送 ios 工程改动时自动构建未签名 IPA
+on:
+  workflow_dispatch:
+    inputs:
+      start_url:
+        description: '要加载的站点地址'
+        required: false
+        default: 'https://ql.2kyun.cn/'
+  push:
+    paths:
+      - 'Sources/**'
+      - 'Resources/**'
+      - 'build-ipa.sh'
+      - '.github/workflows/ios.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Build unsigned IPA
+        env:
+          QL_START_URL: ${{ inputs.start_url || 'https://ql.2kyun.cn/' }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: bash build-ipa.sh
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LSQingLiao-ios-ipa
+          path: build/*.ipa
+          retention-days: 30
+
+      - name: Summary
+        run: |
+          {
+            echo "### iOS IPA 构建完成"
+            echo
+            echo "产物为未签名 IPA，已 ad-hoc 签名，可直接用 TrollStore 安装。"
+            echo
+            echo '```'
+            ls -la build/*.ipa
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
