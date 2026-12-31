@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 构建未签名 iOS IPA（供已安装 TrollStore / 巨魔的 iPhone / iPad 直接安装）
+# 构建未签名 iOS IPA（供已安装 TrollStore / 巨魔的 iPhone 直接安装）
 # 需要在 macOS 上运行（本地 Mac 或 GitHub Actions 的 macos runner）。
 #
 # 可用环境变量：
@@ -25,8 +25,31 @@ mkdir -p "$APP_DIR"
 
 echo "==> Xcode: $(xcodebuild -version | tr '\n' ' ')"
 SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
-echo "==> 编译 Swift (target: $ARCH-apple-ios$MIN_IOS, sdk: $SDK_PATH)"
+SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
+SDK_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :ProductBuildVersion' "$SDK_PATH/SDKSettings.plist" 2>/dev/null || true)"
+XCODE_VERSION="$(xcodebuild -version | awk 'NR==1 {print $2}')"
+XCODE_BUILD="$(xcodebuild -version | awk '/Build version/ {print $3}')"
+DTXCODE="$(printf '%s' "$XCODE_VERSION" | awk -F. '{printf "%d%d0", $1, $2}')"
 
+# 先组装 Info.plist（与 Xcode 产物保持相同的标准字段），再把它嵌入可执行文件的 __TEXT,__info_plist 段
+cp "$ROOT/Resources/Info.plist" "$APP_DIR/Info.plist"
+PLIST="$APP_DIR/Info.plist"
+set_plist() {
+  local key="$1" value="$2"
+  /usr/libexec/PlistBuddy -c "Set :$key $value" "$PLIST" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Add :$key string $value" "$PLIST"
+}
+set_plist CFBundleShortVersionString "$VERSION"
+set_plist CFBundleVersion "$BUILD_NUMBER"
+set_plist QLStartURL "$START_URL"
+set_plist DTPlatformVersion "$SDK_VERSION"
+set_plist DTSDKName "iphoneos$SDK_VERSION"
+if [ -n "$SDK_BUILD" ]; then set_plist DTSDKBuild "$SDK_BUILD"; fi
+if [ -n "$XCODE_VERSION" ]; then set_plist DTXcode "$DTXCODE"; fi
+if [ -n "$XCODE_BUILD" ]; then set_plist DTXcodeBuild "$XCODE_BUILD"; fi
+plutil -lint "$PLIST"
+
+echo "==> 编译 Swift (target: $ARCH-apple-ios$MIN_IOS, sdk: $SDK_PATH, xcode: $XCODE_VERSION)"
 xcrun --sdk iphoneos swiftc \
   -target "$ARCH-apple-ios$MIN_IOS" \
   -sdk "$SDK_PATH" \
@@ -36,25 +59,22 @@ xcrun --sdk iphoneos swiftc \
   -O -whole-module-optimization \
   -framework UIKit -framework WebKit -framework Foundation \
   -Xlinker -rpath -Xlinker /usr/lib/swift \
+  -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$PLIST" \
   "$ROOT"/Sources/*.swift \
   -o "$APP_DIR/$APP_NAME"
 
-echo "==> 组装 .app"
-cp "$ROOT/Resources/Info.plist" "$APP_DIR/Info.plist"
-PLIST="$APP_DIR/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$PLIST"
-/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$PLIST"
-/usr/libexec/PlistBuddy -c "Set :QLStartURL $START_URL" "$PLIST" 2>/dev/null \
-  || /usr/libexec/PlistBuddy -c "Add :QLStartURL string $START_URL" "$PLIST"
+echo "==> 复制图标"
 for icon in "$ROOT"/Resources/icons/*.png; do
   cp "$icon" "$APP_DIR/$(basename "$icon")"
 done
 chmod 755 "$APP_DIR/$APP_NAME"
-plutil -lint "$PLIST"
 
 echo "==> ad-hoc 签名（未签名无法直接安装；ad-hoc 不依赖证书，TrollStore 安装时会重新签名并授予权限）"
 codesign --force --sign - --timestamp=none "$APP_DIR"
 codesign --verify --verbose=2 "$APP_DIR"
+
+echo "==> 校验嵌入的 Info.plist"
+otool -l "$APP_DIR/$APP_NAME" | grep -A4 "__info_plist" | head -8 || true
 
 echo "==> 打包 IPA"
 IPA_NAME="LSQingLiao-ios-${VERSION}-b${BUILD_NUMBER}.ipa"
