@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+		显式提供一份不带 get-task-allow 的 entitlements。
+		巨魔在 iOS 16+ 安装时会读取主二进制的 entitlements：
+		如果二进制完全没有 entitlements，巨魔会补一份含 get-task-allow=true 的默认值，
+		而该权限会触发系统要求开启「开发者模式」（安装后提示重启，未开启则闪退）。
+		普通 App Store 应用本身带有 entitlements 且不含 get-task-allow，所以无需开发者模式。
+	-->
+	<key>application-identifier</key>
+	<string>TROLLTROLL.cn.2kyun.qingliao</string>
+	<key>com.apple.developer.team-identifier</key>
+	<string>TROLLTROLL</string>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>TROLLTROLL.cn.2kyun.qingliao</string>
+		<string>com.apple.token</string>
+	</array>
+</dict>
+</plist>

@@ -70,8 +70,19 @@ done
 chmod 755 "$APP_DIR/$APP_NAME"
 
 echo "==> ad-hoc 签名（未签名无法直接安装；ad-hoc 不依赖证书，TrollStore 安装时会重新签名并授予权限）"
-codesign --force --sign - --timestamp=none "$APP_DIR"
+# 必须带一份不含 get-task-allow 的 entitlements：二进制若完全没有 entitlements，
+# 巨魔会套用含 get-task-allow=true 的默认权限，iOS 16+ 会因此要求开发者模式（安装后提示重启、未开启则闪退）
+ENTITLEMENTS="$ROOT/Resources/Entitlements.plist"
+plutil -lint "$ENTITLEMENTS"
+codesign --force --sign - --entitlements "$ENTITLEMENTS" --timestamp=none "$APP_DIR"
 codesign --verify --verbose=2 "$APP_DIR"
+
+echo "==> 校验签名中的 entitlements（不得包含 get-task-allow）"
+codesign -d --entitlements :- "$APP_DIR" 2>/dev/null || true
+if codesign -d --entitlements :- "$APP_DIR" 2>/dev/null | grep -q "get-task-allow"; then
+  echo "ERROR: entitlements 中包含 get-task-allow，会导致 iOS 16+ 要求开启开发者模式"
+  exit 1
+fi
 
 echo "==> 校验嵌入的 Info.plist"
 otool -l "$APP_DIR/$APP_NAME" | grep -A4 "__info_plist" | head -8 || true
