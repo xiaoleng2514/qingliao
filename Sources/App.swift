@@ -1,5 +1,7 @@
 import UIKit
 import WebKit
+import PhotosUI
+import UniformTypeIdentifiers
 
 /// 应用入口：单窗口，直接加载线上 Web 版（https://ql.2kyun.cn）。
 /// 不依赖故事板 / SceneDelegate，界面全部由代码构建。
@@ -79,6 +81,7 @@ final class WebViewController: UIViewController {
         config.mediaTypesRequiringUserActionForPlayback = []
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.userContentController.add(self, name: "nativeCopyImage")
+        config.userContentController.add(self, name: "pickImages")
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.translatesAutoresizingMaskIntoConstraints = false
@@ -412,6 +415,11 @@ extension WebViewController: WKDownloadDelegate {
 
 extension WebViewController: WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        // 原生相册多选桥：网页点「+ / 图片」时直接弹出系统相册网格（PHPickerViewController）
+        if message.name == "pickImages" {
+            presentImagePicker()
+            return
+        }
         guard message.name == "nativeCopyImage",
               let body = message.body as? [String: Any],
               let urlString = body["url"] as? String,
@@ -448,6 +456,132 @@ extension WebViewController: WKScriptMessageHandler {
                     self?.notifyNativeCopy(false)
                 }
             }.resume()
+        }
+    }
+}
+
+// MARK: - 原生相册多选桥（PHPickerViewController：直接展示系统相册网格，支持多选，无需相册权限弹窗）
+
+private enum NativePickerConfig {
+    static let selectionLimit = 9
+    static let maxDimension: CGFloat = 2560
+    static let maxPNGBytes = 6 * 1024 * 1024
+    static let maxGIFBytes = 12 * 1024 * 1024
+}
+
+private struct NativePickedImage {
+    let name: String
+    let mime: String
+    let data: Data
+}
+
+extension WebViewController: PHPickerViewControllerDelegate {
+    private func presentImagePicker() {
+        var config = PHPickerConfiguration()
+        config.filter = .images
+        config.selectionLimit = NativePickerConfig.selectionLimit
+        config.preferredAssetRepresentationMode = .current
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = self
+        (presentedViewController ?? self).present(picker, animated: true)
+    }
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true) { [weak self] in
+            guard let self = self else { return }
+            if results.isEmpty {
+                self.notifyNativePick(["ok": true, "files": []])
+                return
+            }
+            let providers = results.map { $0.itemProvider }
+            DispatchQueue.global(qos: .userInitiated).async {
+                var files: [[String: String]] = []
+                let stamp = Int(Date().timeIntervalSince1970)
+                for (index, provider) in providers.enumerated() {
+                    if let picked = Self.extractImage(from: provider, index: index, stamp: stamp) {
+                        files.append([
+                            "name": picked.name,
+                            "type": picked.mime,
+                            "data": picked.data.base64EncodedString(),
+                        ])
+                    }
+                }
+                DispatchQueue.main.async { [weak self] in
+                    self?.notifyNativePick(["ok": true, "files": files])
+                }
+            }
+        }
+    }
+
+    private static func extractImage(from provider: NSItemProvider, index: Int, stamp: Int) -> NativePickedImage? {
+        // GIF 保留动图原样
+        if provider.hasItemConformingToTypeIdentifier(UTType.gif.identifier),
+           let data = loadData(from: provider, typeIdentifier: UTType.gif.identifier),
+           data.count <= NativePickerConfig.maxGIFBytes {
+            return NativePickedImage(name: "IMG_\(stamp)_\(index + 1).gif", mime: "image/gif", data: data)
+        }
+        // 较小的 PNG（截图 / 透明图）保留原格式
+        if provider.hasItemConformingToTypeIdentifier(UTType.png.identifier),
+           let data = loadData(from: provider, typeIdentifier: UTType.png.identifier),
+           data.count <= NativePickerConfig.maxPNGBytes {
+            return NativePickedImage(name: "IMG_\(stamp)_\(index + 1).png", mime: "image/png", data: data)
+        }
+        // 其余（HEIC / JPEG / 大 PNG）：统一转 JPEG 并限制最长边，避免过大
+        if let image = loadImage(from: provider) {
+            let scaled = downscale(image, maxDimension: NativePickerConfig.maxDimension)
+            if let jpeg = scaled.jpegData(compressionQuality: 0.86) {
+                return NativePickedImage(name: "IMG_\(stamp)_\(index + 1).jpg", mime: "image/jpeg", data: jpeg)
+            }
+        }
+        return nil
+    }
+
+    private static func loadData(from provider: NSItemProvider, typeIdentifier: String) -> Data? {
+        let semaphore = DispatchSemaphore(value: 0)
+        var output: Data?
+        provider.loadDataRepresentation(forTypeIdentifier: typeIdentifier) { data, _ in
+            output = data
+            semaphore.signal()
+        }
+        semaphore.wait()
+        return output
+    }
+
+    private static func loadImage(from provider: NSItemProvider) -> UIImage? {
+        guard provider.canLoadObject(ofClass: UIImage.self) else { return nil }
+        let semaphore = DispatchSemaphore(value: 0)
+        var output: UIImage?
+        provider.loadObject(ofClass: UIImage.self) { object, _ in
+            output = object as? UIImage
+            semaphore.signal()
+        }
+        semaphore.wait()
+        return output
+    }
+
+    private static func downscale(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
+        let size = image.size
+        let maxSide = max(size.width, size.height)
+        guard maxSide > maxDimension, maxSide > 0 else { return image }
+        let ratio = maxDimension / maxSide
+        let target = CGSize(width: max(1, floor(size.width * ratio)), height: max(1, floor(size.height * ratio)))
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: target, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
+    }
+
+    private func notifyNativePick(_ payload: [String: Any]) {
+        guard JSONSerialization.isValidJSONObject(payload),
+              let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.webView.evaluateJavaScript(
+                "window.__lsltNativePickResult && window.__lsltNativePickResult(\(json));",
+                completionHandler: nil
+            )
         }
     }
 }

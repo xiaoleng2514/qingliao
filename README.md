@@ -54,7 +54,8 @@ bash build-ipa.sh
 - **安全区**：WebView 只占安全区，露出底色与页面一致（`#f5f7fa`），不顶状态栏也不被底部横条遮挡；
 - **站外链接**：`https://` 以外的域名、`mailto:`、`tel:`、`target=_blank` 一律交给系统浏览器，站内导航正常；
 - **下载**：`<a download>` / blob 下载由 `WKDownload` 保存到临时目录后弹出系统分享面板（可「存储到文件」或发给其他 App）；
-- **文件选择**：点击「图片 / 文件 / 视频」等选择按钮会调起系统相册 / 拍照 / 文件选择器（已配置相机、相册、麦克风用途说明）；
+- **文件选择**：普通浏览器走系统文件选择器（`<input type="file">`）；
+- **原生相册多选**：Web 端检测到 `window.webkit.messageHandlers.pickImages` 时，点击「+」或菜单里的「图片」直接弹出原生 `PHPickerViewController`（真正的相册网格，最多 9 张多选、无需相册权限弹窗，效果类似 Telegram）；选完后原生把图片（GIF / 小 PNG 保留原格式，HEIC / 大图压缩为 JPEG、最长边 2560）以 base64 回调 `window.__lsltNativePickResult`，网页再走现有上传流程；「+」旁的小箭头保留「视频 / 文件」菜单入口；
 - **复制图片**：Web 端在检测到 `window.webkit.messageHandlers.nativeCopyImage` 时会把图片地址交给原生，由原生带 Cookie 下载并写入系统剪贴板 `UIPasteboard`（避免 iOS 对异步 Clipboard API 的手势限制），复制后可直接粘贴到微信 / QQ；
 - **弱网处理**：首屏加载失败时显示「无法连接到服务器」+「重新加载」按钮；已进入聊天页后网络抖动不打扰，由页面自己的 SSE 自动重连；
 - **图标**：桌面显示「LS轻聊」，图标为与网页 / 桌面端一致的蓝色纸飞机。
