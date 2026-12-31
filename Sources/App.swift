@@ -83,6 +83,7 @@ final class WebViewController: UIViewController {
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.userContentController.add(self, name: "nativeCopyImage")
         config.userContentController.add(self, name: "pickImages")
+        config.userContentController.add(self, name: "takePhoto")
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.translatesAutoresizingMaskIntoConstraints = false
@@ -421,6 +422,11 @@ extension WebViewController: WKScriptMessageHandler {
             presentImagePicker()
             return
         }
+        // 原生拍照桥：PHPicker 只有相册网格没有相机，网页点菜单「拍照」时走系统相机
+        if message.name == "takePhoto" {
+            presentCamera()
+            return
+        }
         guard message.name == "nativeCopyImage",
               let body = message.body as? [String: Any],
               let urlString = body["url"] as? String,
@@ -583,6 +589,62 @@ extension WebViewController: PHPickerViewControllerDelegate {
                 "window.__lsltNativePickResult && window.__lsltNativePickResult(\(json));",
                 completionHandler: nil
             )
+        }
+    }
+}
+
+// MARK: - 原生拍照（系统相机；PHPicker 只提供相册网格，没有相机入口）
+
+extension WebViewController: UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+    private func presentCamera() {
+        guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+            notifyNativePick(["ok": true, "files": []])
+            return
+        }
+        let picker = UIImagePickerController()
+        picker.sourceType = .camera
+        picker.mediaTypes = [UTType.image.identifier]
+        picker.delegate = self
+        picker.modalPresentationStyle = .fullScreen
+        (presentedViewController ?? self).present(picker, animated: true)
+    }
+
+    func imagePickerController(
+        _ picker: UIImagePickerController,
+        didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
+    ) {
+        picker.dismiss(animated: true) { [weak self] in
+            guard let self = self else { return }
+            guard let image = info[.originalImage] as? UIImage else {
+                self.notifyNativePick(["ok": true, "files": []])
+                return
+            }
+            let stamp = Int(Date().timeIntervalSince1970)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let scaled = Self.downscale(image, maxDimension: NativePickerConfig.maxDimension)
+                let data = scaled.jpegData(compressionQuality: 0.86) ?? Data()
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self else { return }
+                    if data.isEmpty {
+                        self.notifyNativePick(["ok": true, "files": []])
+                    } else {
+                        self.notifyNativePick([
+                            "ok": true,
+                            "files": [[
+                                "name": "IMG_\(stamp).jpg",
+                                "type": "image/jpeg",
+                                "data": data.base64EncodedString(),
+                            ]],
+                        ])
+                    }
+                }
+            }
+        }
+    }
+
+    func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+        picker.dismiss(animated: true) { [weak self] in
+            self?.notifyNativePick(["ok": true, "files": []])
         }
     }
 }
